@@ -24,6 +24,14 @@ Dữ liệu nằm trong thư mục `data/`, bản sao lưu trong `data/backups/`
 | `python tienich.py --fetch 10` | Lấy 10 công việc từ API (cần Internet; mất mạng thì dùng bản cache) |
 | `python tienich.py --export all` | Xuất `tasks.csv`, `tasks.json`, `summary.txt` vào thư mục `exports/` |
 
+
+## 3.1. Các tiện ích trong giao diện chính
+Sau khi đăng nhập, mở menu **Tiện ích** trên thanh công cụ:
+- **Cập nhật dữ liệu từ API:** chỉ Admin sử dụng. Chọn dự án ở thanh bên trước khi nhập; ứng dụng lấy dữ liệu từ API, lưu cache tại `data/api_cache.json` và dùng cache khi không kết nối được. Bản ghi đã nhập trùng sẽ được bỏ qua.
+- **Tạo dữ liệu mẫu:** chỉ Admin sử dụng. Chọn dự án, nhập số lượng cần tạo. Chức năng này chỉ thêm công việc, không xóa hoặc thay thế dữ liệu hiện có.
+- **Xuất báo cáo CSV / JSON / TXT:** xuất các công việc đang hiển thị theo dự án và từ khóa tìm kiếm hiện tại.
+- **Đổi mật khẩu:** chọn nút Đổi mật khẩu ở phần đầu cửa sổ, nhập mật khẩu hiện tại và mật khẩu mới.
+
 ## 4. Chạy kiểm thử
 ```
 python -m unittest test_vy -v      # kiểm thử phần mở rộng (21 ca)
