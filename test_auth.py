@@ -81,6 +81,25 @@ def test_auth():
             else "FAIL: Đăng nhập bằng mật khẩu mới"
         )
 
+        # 12. has_permission: user thường không quản lý dự án/tài khoản
+        print(
+            "PASS: has_permission (User)"
+            if auth.has_permission("task.add")
+            and not auth.has_permission("project.manage")
+            and not auth.has_permission("user.manage")
+            else "FAIL: has_permission (User)"
+        )
+
+        # 13. has_permission: admin có đủ quyền, chưa đăng nhập thì không có quyền nào
+        auth.logout()
+        no_login = not auth.has_permission("task.add")
+        auth.login("admin", "admin123")
+        print(
+            "PASS: has_permission (Admin / chưa đăng nhập)"
+            if no_login and auth.has_permission("user.manage")
+            else "FAIL: has_permission (Admin / chưa đăng nhập)"
+        )
+
 
 if __name__ == "__main__":
     test_auth()
