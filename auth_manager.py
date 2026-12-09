@@ -2,6 +2,17 @@ from user import User
 from validator import Validator
 
 
+# Bảng phân quyền theo vai trò. Admin có mọi quyền; user thường chỉ thao tác
+# trên công việc. Giao diện dùng has_permission() để khóa/ẩn nút không có quyền.
+PERMISSIONS = {
+    "admin": {
+        "task.add", "task.edit", "task.move", "task.delete",
+        "project.manage", "user.manage", "data.import", "data.backup",
+    },
+    "user": {"task.add", "task.edit", "task.move", "task.delete"},
+}
+
+
 class AuthManager:
     """Quản lý đăng ký, đăng nhập và phân quyền người dùng."""
 
@@ -156,6 +167,13 @@ class AuthManager:
         )
 
         return True, "Đổi mật khẩu thành công."
+
+    # Kiểm tra người dùng hiện tại có quyền thực hiện một chức năng không
+    def has_permission(self, permission):
+        if self.current_user is None:
+            return False
+
+        return permission in PERMISSIONS.get(self.current_user.role, set())
 
     # Kiểm tra quyền Admin
     def is_admin(self):
