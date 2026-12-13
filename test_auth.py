@@ -1,105 +1,126 @@
-import tempfile
+"""Kiểm thử tài khoản, đăng nhập, phân quyền (AuthManager). Chạy: python -m unittest tests.test_auth"""
 import os
+import tempfile
+import unittest
 
-from json_storage import JsonStorage
+
 from auth_manager import AuthManager
+from task import Task
+from json_storage import JsonStorage
 
 
-def test_auth():
-    with tempfile.TemporaryDirectory() as folder:
-        path = os.path.join(folder, "users.json")
-        storage = JsonStorage(path)
+class TestAuthManager(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        folder = self._tmp.name
+        storage = JsonStorage(os.path.join(folder, "users.json"), os.path.join(folder, "bak"))
+        self.auth = AuthManager(storage)
 
-        auth = AuthManager(storage)
+    def tearDown(self):
+        self._tmp.cleanup()
 
-        print("\n===== KIỂM THỬ AUTH MANAGER =====")
+    def test_default_admin_created(self):
+        self.assertIsNotNone(self.auth.get_user("admin"))
 
-        # 1. Kiểm tra Admin mặc định
-        print(
-            "PASS: Tạo Admin mặc định"
-            if auth.get_user("admin") is not None
-            else "FAIL: Không tạo được Admin"
-        )
+    def test_login_ok_and_wrong_password(self):
+        self.assertTrue(self.auth.login("admin", "admin123")[0])
+        self.auth.logout()
+        ok, msg = self.auth.login("admin", "sai-mat-khau")
+        self.assertFalse(ok)
+        self.assertEqual(msg, "Tên đăng nhập hoặc mật khẩu không đúng.")   # không lộ sai cái nào
+        self.assertFalse(self.auth.login("khong_ton_tai", "x")[0])
 
-        # 2. Đăng nhập Admin
-        success, message = auth.login("admin", "admin123")
-        print("PASS: Đăng nhập Admin" if success else "FAIL: Đăng nhập Admin")
+    def test_password_is_hashed(self):
+        user = self.auth.get_user("admin")
+        self.assertNotEqual(user.password_hash, "admin123")
+        self.assertNotIn("admin123", str(user.to_dict()))
 
-        # 3. Kiểm tra quyền Admin
-        print(
-            "PASS: Kiểm tra quyền Admin"
-            if auth.is_admin()
-            else "FAIL: Kiểm tra quyền Admin"
-        )
+    def test_register_validation(self):
+        self.assertFalse(self.auth.register("an", "123456", "An", "an@gmail.com")[0])       # tên quá ngắn
+        self.assertFalse(self.auth.register("binh", "123456", "Bình", "abc@")[0])            # TC03 email sai
+        self.assertFalse(self.auth.register("binh", "123", "Bình", "b@gmail.com")[0])        # mật khẩu ngắn
+        self.assertFalse(self.auth.register("bi nh", "123456", "Bình", "b@gmail.com")[0])    # có dấu cách
+        self.assertTrue(self.auth.register("binh", "123456", "Bình", "b@gmail.com")[0])
+        self.assertFalse(self.auth.register("binh", "123456", "Bình 2", "b2@gmail.com")[0])  # TC04 trùng tên
+        self.assertFalse(self.auth.register("binh2", "123456", "Bình", "B@gmail.com")[0])    # trùng email
 
-        # 4. Đăng ký tài khoản
-        success, message = auth.register(
-            "trang123",
-            "123456",
-            "Trang",
-            "trang@gmail.com"
-        )
-        print("PASS: Đăng ký tài khoản" if success else f"FAIL: {message}")
+    def test_change_password(self):
+        self.auth.login("admin", "admin123")
+        self.assertFalse(self.auth.change_password("sai", "newpass1")[0])
+        self.assertFalse(self.auth.change_password("admin123", "123")[0])
+        self.assertFalse(self.auth.change_password("admin123", "admin123")[0])
+        self.assertTrue(self.auth.change_password("admin123", "newpass1")[0])
+        self.auth.logout()
+        self.assertTrue(self.auth.login("admin", "newpass1")[0])
 
-        # 5. Kiểm tra tài khoản mới
-        print(
-            "PASS: Tìm tài khoản"
-            if auth.get_user("trang123") is not None
-            else "FAIL: Tìm tài khoản"
-        )
+    def test_permissions(self):
+        self.assertFalse(self.auth.has_permission("task.add"))          # chưa đăng nhập
+        self.auth.register("binh", "123456", "Bình", "b@gmail.com")
+        self.auth.login("binh", "123456")
+        self.assertTrue(self.auth.has_permission("task.add"))
+        self.assertFalse(self.auth.has_permission("user.manage"))
+        self.assertFalse(self.auth.has_permission("project.manage"))
+        self.assertFalse(self.auth.delete_user("admin")[0])              # user không được xóa tài khoản
+        self.assertFalse(self.auth.change_role("binh", "admin")[0])
 
-        # 6. Đăng xuất Admin
-        auth.logout()
+    def test_can_delete_task_only_own_for_user(self):
+        self.auth.register("binh", "123456", "Bình", "b@gmail.com")
+        mine = Task("T001", "P001", "Của tôi", created_by="binh")
+        other = Task("T002", "P001", "Của người khác", created_by="admin")
+        old = Task("T003", "P001", "Việc cũ không có người tạo")
 
-        # 7. Đăng nhập tài khoản thường
-        success, message = auth.login("trang123", "123456")
-        print("PASS: Đăng nhập User" if success else "FAIL: Đăng nhập User")
+        self.auth.login("binh", "123456")
+        self.assertTrue(self.auth.can_delete_task(mine))
+        self.assertFalse(self.auth.can_delete_task(other))
+        self.assertFalse(self.auth.can_delete_task(old))
+        self.auth.logout()
 
-        # 8. Kiểm tra quyền User
-        print(
-            "PASS: Phân quyền User"
-            if not auth.is_admin()
-            else "FAIL: Phân quyền User"
-        )
+        self.auth.login("admin", "admin123")
+        self.assertTrue(all(self.auth.can_delete_task(t) for t in (mine, other, old)))
+        self.auth.logout()
+        self.assertFalse(self.auth.can_delete_task(mine))
 
-        # 9. Đổi mật khẩu
-        success, message = auth.change_password("123456", "abcdef")
-        print("PASS: Đổi mật khẩu" if success else f"FAIL: {message}")
+    def test_lock_and_unlock_account(self):
+        self.auth.register("binh", "123456", "Bình", "b@gmail.com")
+        self.auth.login("admin", "admin123")
+        self.assertTrue(self.auth.set_locked("binh", True)[0])
+        self.assertTrue(self.auth.get_user("binh").locked)
+        self.assertFalse(self.auth.set_locked("admin", True)[0])      # không tự khóa mình
+        self.auth.logout()
+        ok, msg = self.auth.login("binh", "123456")                   # đúng mật khẩu vẫn bị chặn
+        self.assertFalse(ok)
+        self.assertIn("khóa", msg)
+        self.auth.login("admin", "admin123")
+        self.auth.set_locked("binh", False)
+        self.auth.logout()
+        self.assertTrue(self.auth.login("binh", "123456")[0])
 
-        # 10. Đăng xuất
-        print(
-            "PASS: Đăng xuất"
-            if auth.logout()
-            else "FAIL: Đăng xuất"
-        )
+    def test_only_admin_can_lock(self):
+        self.auth.register("binh", "123456", "Bình", "b@gmail.com")
+        self.auth.login("binh", "123456")
+        self.assertFalse(self.auth.set_locked("admin", True)[0])
 
-        # 11. Đăng nhập bằng mật khẩu mới
-        success, message = auth.login("trang123", "abcdef")
-        print(
-            "PASS: Đăng nhập bằng mật khẩu mới"
-            if success
-            else "FAIL: Đăng nhập bằng mật khẩu mới"
-        )
+    def test_locked_flag_persisted_and_old_data_readable(self):
+        self.auth.login("admin", "admin123")
+        self.auth.register("binh", "123456", "Bình", "b@gmail.com")
+        self.auth.set_locked("binh", True)
+        self.auth.reload()
+        self.assertTrue(self.auth.get_user("binh").locked)
+        from user import User
+        old = User.from_dict({"id": "U9", "username": "cu", "full_name": "Cũ", "email": "c@x.com"})
+        self.assertFalse(old.locked)                                  # dữ liệu cũ không có trường locked
 
-        # 12. has_permission: user thường không quản lý dự án/tài khoản
-        print(
-            "PASS: has_permission (User)"
-            if auth.has_permission("task.add")
-            and not auth.has_permission("project.manage")
-            and not auth.has_permission("user.manage")
-            else "FAIL: has_permission (User)"
-        )
+    def test_permissions_table_lives_in_config(self):
+        import config
+        self.assertIn("log.view", config.PERMISSIONS["admin"])
+        self.assertNotIn("log.view", config.PERMISSIONS["user"])
+        self.assertIn("task.comment", config.PERMISSIONS["user"])
 
-        # 13. has_permission: admin có đủ quyền, chưa đăng nhập thì không có quyền nào
-        auth.logout()
-        no_login = not auth.has_permission("task.add")
-        auth.login("admin", "admin123")
-        print(
-            "PASS: has_permission (Admin / chưa đăng nhập)"
-            if no_login and auth.has_permission("user.manage")
-            else "FAIL: has_permission (Admin / chưa đăng nhập)"
-        )
+    def test_admin_cannot_delete_or_demote_self(self):
+        self.auth.login("admin", "admin123")
+        self.assertFalse(self.auth.delete_user("admin")[0])
+        self.assertFalse(self.auth.change_role("admin", "user")[0])
 
 
 if __name__ == "__main__":
-    test_auth()
+    unittest.main(verbosity=2)

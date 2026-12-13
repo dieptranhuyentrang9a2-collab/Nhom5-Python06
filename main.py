@@ -1,7 +1,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, simpledialog
+import sys
 from datetime import datetime
-from pathlib import Path
 import tkinter.font as tkfont
 
 try:  # DateEntry: chọn ngày bằng lịch (pip install tkcalendar)
@@ -24,14 +24,15 @@ from task import STATUSES, PRIORITIES
 from api_service import ApiService
 from sample_data_generator import SampleDataGenerator
 from report_exporter import ReportExporter
+from env_info import EnvInfo
 import config
 
 FONT_BODY = "Segoe UI"
 FONT_DISPLAY = "Trebuchet MS"
 
-BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-BACKUP_DIR = DATA_DIR / "backups"
+# Đường dẫn lấy từ config.py (tự đổi sang thư mục chứa .exe khi đã đóng gói)
+DATA_DIR = config.DATA_DIR
+BACKUP_DIR = config.BACKUP_DIR
 
 # =========================================================
 # KHỞI TẠO HỆ THỐNG LƯU TRỮ VÀ QUẢN LÝ DỮ LIỆU
@@ -45,10 +46,27 @@ def make_storage(file_name):
     return JsonStorage(str(DATA_DIR / file_name), str(BACKUP_DIR))
 
 
-task_storage = make_storage("tasks.json")
-project_storage = make_storage("projects.json")
-user_storage = make_storage("users.json")
-log_storage = make_storage("logs.json")
+def seed_data_if_needed(force=False):
+    """Nạp dữ liệu mẫu khi chạy lần đầu, khi file dữ liệu bị xóa hoặc khi có cờ --reset-data.
+
+    Phải chạy TRƯỚC khi tạo các bộ quản lý để chúng đọc dữ liệu mới.
+    """
+    tasks_missing = not (DATA_DIR / config.TASKS_FILE).exists()
+    projects_missing = not (DATA_DIR / config.PROJECTS_FILE).exists()
+
+    if force or (tasks_missing and projects_missing):
+        SampleDataGenerator().reset_all_data(
+            make_storage(config.TASKS_FILE), make_storage(config.PROJECTS_FILE),
+            make_storage(config.USERS_FILE), make_storage(config.LOGS_FILE),
+        )
+
+
+seed_data_if_needed(force="--reset-data" in sys.argv)
+
+task_storage = make_storage(config.TASKS_FILE)
+project_storage = make_storage(config.PROJECTS_FILE)
+user_storage = make_storage(config.USERS_FILE)
+log_storage = make_storage(config.LOGS_FILE)
 
 # Khởi tạo bộ quản lý công việc, dự án, tài khoản và nhật ký
 task_manager = TaskManager(task_storage)
@@ -258,7 +276,7 @@ class TaskForm(tk.Toplevel):
         if self.task and self.task.description:
             self.description_text.insert("1.0", self.task.description)
 
-        self.add_combo(
+        project_combo = self.add_combo(
             form, "Dự án", self.project_var,
             list(self.project_options.keys())
         )
@@ -267,14 +285,16 @@ class TaskForm(tk.Toplevel):
             list(STATUSES.values())
         )
 
-        # Người phụ trách: Combobox (gợi ý từ tài khoản + người đã có), vẫn gõ tay được
-        names = {u.username for u in auth_manager.get_all_users()}
-        names.update(t.assignee for t in task_manager.get_all() if t.assignee)
+        # Người phụ trách: Combobox gợi ý thành viên của dự án đang chọn, vẫn gõ tay được
         self._label(form, "Người phụ trách")
-        ttk.Combobox(
-            form, textvariable=self.assignee_var,
-            values=sorted(names, key=str.casefold)
-        ).pack(fill="x", ipady=4)
+        self.assignee_combo = ttk.Combobox(
+            form, textvariable=self.assignee_var, values=self._assignee_choices()
+        )
+        self.assignee_combo.pack(fill="x", ipady=4)
+        project_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _e: self.assignee_combo.config(values=self._assignee_choices())
+        )
 
         # Hạn chót: DateEntry (lịch) + ô "Không đặt hạn"
         self._label(form, "Hạn hoàn thành")
@@ -363,6 +383,20 @@ class TaskForm(tk.Toplevel):
         entry.pack(fill="x", ipady=7)
         return entry
 
+    def _assignee_choices(self):
+        """Dự án có thành viên -> gợi ý các thành viên đó; ngược lại gợi ý mọi tài khoản."""
+        project = project_manager.get_by_id(self.project_options.get(self.project_var.get()))
+
+        if project is not None and project.members:
+            names = set(project.members)
+        else:
+            names = {u.username for u in auth_manager.get_all_users()}
+
+        if self.task and self.task.assignee:
+            names.add(self.task.assignee)
+
+        return sorted(names, key=str.casefold)
+
     def add_combo(self, parent, label, variable, values):
         tk.Label(
             parent,
@@ -372,12 +406,14 @@ class TaskForm(tk.Toplevel):
             font=(FONT_BODY, 9, "bold")
         ).pack(anchor="w", pady=(9, 4))
 
-        ttk.Combobox(
+        combo = ttk.Combobox(
             parent,
             textvariable=variable,
             values=values,
             state="readonly"
-        ).pack(fill="x", ipady=4)
+        )
+        combo.pack(fill="x", ipady=4)
+        return combo
 
     @staticmethod
     def _label_to_key(mapping, label):
@@ -438,6 +474,8 @@ class TaskForm(tk.Toplevel):
 
                 action = f"Sửa công việc {self.task.id}"
             else:
+                user = auth_manager.current_user
+                data["created_by"] = user.username if user else ""
                 task = task_manager.add_task(**data)
                 action = f"Thêm công việc {task.id}"
 
@@ -661,6 +699,103 @@ class HoverScrollbar(tk.Canvas):
             self._scroll_to(event.y)
 
 # =========================================================
+# HỘP THOẠI BÌNH LUẬN
+# =========================================================
+
+class CommentDialog(tk.Toplevel):
+    """Xem và thêm bình luận cho một công việc."""
+
+    def __init__(self, parent, task, on_change):
+        super().__init__(parent)
+
+        self.task = task
+        self.on_change = on_change
+
+        self.title(f"Bình luận - {task.id}")
+        center_window(self, parent, 480, 460)
+        self.minsize(380, 340)
+        self.configure(bg="white")
+        self.transient(parent)
+        self.grab_set()
+
+        tk.Label(
+            self, text=task.title, bg="white", fg=COLORS["text"],
+            font=(FONT_DISPLAY, 13, "bold"), wraplength=430, justify="left"
+        ).pack(anchor="w", padx=20, pady=(16, 8))
+
+        # Khu vực nhập đặt trước (side=bottom) để luôn thấy khi thu nhỏ cửa sổ
+        entry_row = tk.Frame(self, bg="white")
+        entry_row.pack(side="bottom", fill="x", padx=20, pady=14)
+
+        self.text_var = tk.StringVar()
+        self.entry = tk.Entry(
+            entry_row, textvariable=self.text_var, font=(FONT_BODY, 10),
+            relief="solid", bd=1
+        )
+        self.entry.pack(side="left", fill="x", expand=True, ipady=6)
+
+        user = auth_manager.current_user
+        allowed = user is None or auth_manager.has_permission("task.comment")
+        self.send_button = tk.Button(
+            entry_row, text="Gửi", bg=COLORS["blue"], fg="white", relief="flat",
+            cursor="hand2", padx=16, pady=5, command=self.send,
+            state="normal" if allowed else "disabled"
+        )
+        self.send_button.pack(side="left", padx=(8, 0))
+
+        list_wrap = tk.Frame(self, bg="white")
+        list_wrap.pack(fill="both", expand=True, padx=20)
+        scroll = ttk.Scrollbar(list_wrap, orient="vertical")
+        scroll.pack(side="right", fill="y")
+        self.listing = tk.Text(
+            list_wrap, wrap="word", state="disabled", relief="solid", bd=1,
+            font=(FONT_BODY, 10), yscrollcommand=scroll.set
+        )
+        self.listing.pack(side="left", fill="both", expand=True)
+        scroll.config(command=self.listing.yview)
+        self.listing.tag_configure("meta", foreground=COLORS["muted"], font=(FONT_BODY, 8, "bold"))
+
+        self.render()
+        self.bind("<Return>", lambda _e: self.send())
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.entry.focus_set()
+
+    def render(self):
+        """Vẽ lại danh sách bình luận từ dữ liệu mới nhất."""
+        task = task_manager.get_by_id(self.task.id) or self.task
+        self.listing.config(state="normal")
+        self.listing.delete("1.0", "end")
+
+        if not task.comments:
+            self.listing.insert("end", "Chưa có bình luận nào.")
+        for item in task.comments:
+            self.listing.insert(
+                "end", f"{item.get('user', '?')} · {item.get('time', '')}\n", "meta"
+            )
+            self.listing.insert("end", f"{item.get('text', '')}\n\n")
+
+        self.listing.config(state="disabled")
+        self.listing.see("end")
+
+    def send(self):
+        user = auth_manager.current_user
+        name = user.username if user else "khach"
+
+        try:
+            task_manager.add_comment(self.task.id, name, self.text_var.get())
+        except ValueError as error:
+            messagebox.showwarning("Chưa gửi được", str(error), parent=self)
+            return
+        except OSError as error:
+            messagebox.showerror("Lỗi lưu dữ liệu", str(error), parent=self)
+            return
+
+        self.text_var.set("")
+        self.render()
+        self.on_change(f"Bình luận công việc {self.task.id}")
+
+
+# =========================================================
 # THẺ CÔNG VIỆC (có kéo thả)
 # =========================================================
 
@@ -756,6 +891,17 @@ class TaskCard(RoundedPanel):
                 padx=8
             ).pack(side=side, padx=(3, 0))
 
+        tk.Button(
+            content,
+            text=f"Bình luận ({len(task.comments)})",
+            bg="white",
+            fg=COLORS["muted"],
+            relief="flat",
+            cursor="hand2",
+            command=self.comments,
+            padx=0
+        ).pack(anchor="w", pady=(0, 6))
+
         # Mô tả
         if task.description:
             tk.Label(
@@ -810,7 +956,18 @@ class TaskCard(RoundedPanel):
     def edit(self):
         TaskForm(self.winfo_toplevel(), self.app.on_data_changed, self.task)
 
+    def comments(self):
+        CommentDialog(self.winfo_toplevel(), self.task, self.app.on_data_changed)
+
     def delete(self):
+        if not auth_manager.can_delete_task(self.task):
+            messagebox.showwarning(
+                "Không có quyền",
+                "Bạn chỉ được xóa công việc do chính mình tạo.\nLiên hệ Admin để xóa công việc này.",
+                parent=self.winfo_toplevel()
+            )
+            return
+
         confirm = messagebox.askyesno(
             "Xác nhận xóa",
             f"Bạn có muốn xóa công việc '{self.task.title}'?",
@@ -936,19 +1093,57 @@ class StatsChart(RoundedPanel):
     def __init__(self, parent):
         super().__init__(parent, bg="#FFFFFF", radius=20, padding=3)
 
-        self.stats = {"total": 0, "todo": 0, "doing": 0, "done": 0, "overdue": 0}
+        self.stats = {"total": 0, "todo": 0, "doing": 0, "done": 0, "overdue": 0,
+                      "by_assignee": {}}
         self.priority_counts = {key: 0 for key in PRIORITIES}
 
-        self.chart = tk.Canvas(
-            self.body, bg="#FFFFFF", highlightthickness=0, bd=0, height=320
+        # Biểu đồ theo từng người đặt phía dưới (pack side=bottom trước để luôn hiện)
+        self.assignee_chart = tk.Canvas(
+            self.body, bg="#FFFFFF", highlightthickness=0, bd=0, height=190
         )
-        self.chart.pack(fill="both", expand=True, padx=22, pady=18)
+        self.assignee_chart.pack(side="bottom", fill="x", padx=22, pady=(0, 16))
+        self.assignee_chart.bind("<Configure>", lambda _e: self.draw_assignees())
+
+        self.chart = tk.Canvas(
+            self.body, bg="#FFFFFF", highlightthickness=0, bd=0, height=300
+        )
+        self.chart.pack(fill="both", expand=True, padx=22, pady=(18, 0))
         self.chart.bind("<Configure>", lambda _e: self.draw_chart())
 
     def update_statistics(self, stats, priority_counts):
         self.stats = dict(stats)
         self.priority_counts = dict(priority_counts)
         self.draw_chart()
+        self.draw_assignees()
+
+    def draw_assignees(self):
+        """Thanh ngang: số công việc của từng người (tối đa 6 người nhiều việc nhất)."""
+        c = self.assignee_chart
+        c.delete("all")
+
+        data = self.stats.get("by_assignee") or {}
+        if not self.stats.get("total", 0) or not data:
+            return
+
+        width = max(c.winfo_width(), 600)
+        c.create_text(
+            0, 4, text="Công việc theo từng người", anchor="nw",
+            fill=COLORS["text"], font=(FONT_DISPLAY, 12, "bold")
+        )
+
+        rows = sorted(data.items(), key=lambda kv: (-kv[1], kv[0].casefold()))[:6]
+        peak = max(count for _, count in rows)
+        left, right = 150, width - 50
+
+        for i, (name, count) in enumerate(rows):
+            y = 40 + i * 24
+            c.create_text(0, y, text=name, anchor="w", fill=COLORS["text"],
+                          font=(FONT_BODY, 9))
+            c.create_rectangle(left, y - 6, right, y + 6, fill="#EEEDF7", outline="")
+            c.create_rectangle(left, y - 6, left + (right - left) * count / peak, y + 6,
+                               fill=COLORS["blue"], outline="")
+            c.create_text(right + 10, y, text=str(count), anchor="w",
+                          fill=COLORS["blue"], font=(FONT_BODY, 10, "bold"))
 
     # ---- vẽ ----
 
@@ -1411,6 +1606,14 @@ class MainWindow:
             label="Sao lưu dữ liệu", command=self.backup_data,
             state=state("data.backup")
         )
+        file_menu.add_command(
+            label="Khôi phục từ bản sao lưu", command=self.restore_data,
+            state=state("data.restore")
+        )
+        file_menu.add_command(
+            label="Xem nhật ký thay đổi", command=self.show_activity_log,
+            state=state("log.view")
+        )
         file_menu.add_separator()
         file_menu.add_command(label="Thoát", command=self.confirm_exit)
         menubar.add_cascade(label="Tệp", menu=file_menu)
@@ -1465,6 +1668,91 @@ class MainWindow:
             parent=self.root
         )
 
+    def restore_data(self):
+        """Khôi phục công việc, dự án, tài khoản từ bản sao lưu gần nhất (chỉ Admin)."""
+        if not self.can("data.restore"):
+            messagebox.showwarning("Không có quyền", "Chỉ Admin được khôi phục dữ liệu.", parent=self.root)
+            return
+        if not messagebox.askyesno(
+            "Khôi phục dữ liệu",
+            "Dữ liệu hiện tại sẽ được thay bằng bản sao lưu gần nhất.\nBạn có chắc chắn muốn tiếp tục?",
+            parent=self.root
+        ):
+            return
+
+        restored = 0
+        for storage, reload in (
+            (task_storage, self.task_manager.reload),
+            (project_storage, self.project_manager.reload),
+            (user_storage, auth_manager.reload),
+        ):
+            if storage.restore():
+                restored += 1
+            reload()
+
+        if restored == 0:
+            messagebox.showinfo(
+                "Khôi phục dữ liệu",
+                "Chưa có bản sao lưu nào. Hãy dùng Tệp > Sao lưu dữ liệu trước.",
+                parent=self.root
+            )
+            return
+
+        self.log("Khôi phục dữ liệu từ bản sao lưu")
+        messagebox.showinfo("Khôi phục dữ liệu", f"Đã khôi phục {restored}/3 tệp dữ liệu.", parent=self.root)
+
+        if auth_manager.current_user is None:       # tài khoản đang dùng không còn trong bản sao lưu
+            messagebox.showinfo("Đăng nhập lại", "Vui lòng đăng nhập lại.", parent=self.root)
+            if self.on_logout:
+                self.on_logout()
+            return
+
+        self.refresh_project_list()
+        self.refresh()
+
+    def show_activity_log(self):
+        """Cửa sổ xem nhật ký thay đổi: ai làm gì lúc nào (chỉ Admin)."""
+        if not self.can("log.view"):
+            messagebox.showwarning("Không có quyền", "Chỉ Admin được xem nhật ký.", parent=self.root)
+            return
+
+        win = tk.Toplevel(self.root)
+        win.title("Nhật ký thay đổi")
+        center_window(win, self.root, 760, 480)
+        win.minsize(560, 320)
+        win.configure(bg="white")
+        win.transient(self.root)
+
+        tk.Label(win, text="Nhật ký thay đổi", bg="white", fg=COLORS["text"],
+                 font=(FONT_DISPLAY, 17, "bold")).pack(anchor="w", padx=20, pady=(16, 8))
+
+        buttons = tk.Frame(win, bg="white")
+        buttons.pack(side="bottom", fill="x", padx=20, pady=12)
+        count_label = tk.Label(buttons, text="", bg="white", fg=COLORS["muted"])
+        count_label.pack(side="left")
+        tk.Button(buttons, text="Đóng", command=win.destroy, bg="#F0F1FB",
+                  fg=COLORS["muted"], relief="flat", padx=14, pady=7).pack(side="right")
+
+        wrap = tk.Frame(win, bg="white")
+        wrap.pack(fill="both", expand=True, padx=20)
+        tree = ttk.Treeview(wrap, columns=("time", "user", "action"), show="headings")
+        for key, label, width in (("time", "Thời gian", 150), ("user", "Người dùng", 120),
+                                  ("action", "Thao tác", 440)):
+            tree.heading(key, text=label)
+            tree.column(key, width=width, minwidth=80, anchor="w")
+        ybar = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=ybar.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        ybar.grid(row=0, column=1, sticky="ns")
+        wrap.rowconfigure(0, weight=1)
+        wrap.columnconfigure(0, weight=1)
+
+        logs = [x for x in activity_log.get_all() if isinstance(x, dict)]
+        for item in reversed(logs):                 # mới nhất ở trên cùng
+            tree.insert("", "end", values=(
+                item.get("time", ""), item.get("user", ""), item.get("action", "")))
+        count_label.config(text=f"{len(logs)} dòng nhật ký")
+
     def show_help(self):
         messagebox.showinfo(
             "Hướng dẫn nhanh",
@@ -1504,12 +1792,13 @@ class MainWindow:
 
         wrap = tk.Frame(win, bg="white")
         wrap.pack(fill="both", expand=True, padx=20)
-        columns = ("username", "full_name", "email", "role")
+        columns = ("username", "full_name", "email", "role", "state")
         tree = ttk.Treeview(wrap, columns=columns, show="headings", selectmode="browse")
         for key, label, width in (("username", "Tên đăng nhập", 130),
                                   ("full_name", "Họ tên", 170),
                                   ("email", "Email", 220),
-                                  ("role", "Vai trò", 90)):
+                                  ("role", "Vai trò", 90),
+                                  ("state", "Trạng thái", 90)):
             tree.heading(key, text=label)
             tree.column(key, width=width, minwidth=70, anchor="w")
         ybar = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
@@ -1523,7 +1812,8 @@ class MainWindow:
             tree.delete(*tree.get_children())
             for user in auth_manager.get_all_users():
                 tree.insert("", "end", iid=user.username, values=(
-                    user.username, user.full_name, user.email, user.role))
+                    user.username, user.full_name, user.email, user.role,
+                    "Đã khóa" if user.locked else "Hoạt động"))
 
         def selected():
             picked = tree.selection()
@@ -1542,6 +1832,17 @@ class MainWindow:
             (messagebox.showinfo if ok else messagebox.showerror)("Đổi vai trò", message, parent=win)
             load()
 
+        def toggle_lock():
+            username = selected()
+            if not username:
+                return
+            user = auth_manager.get_user(username)
+            ok, message = auth_manager.set_locked(username, not user.locked)
+            (messagebox.showinfo if ok else messagebox.showerror)("Khóa tài khoản", message, parent=win)
+            load()
+            if tree.exists(username):          # giữ nguyên dòng đang chọn để bấm tiếp được
+                tree.selection_set(username)
+
         def delete():
             username = selected()
             if not username:
@@ -1549,12 +1850,22 @@ class MainWindow:
             if not messagebox.askyesno("Xác nhận xóa", f"Xóa tài khoản '{username}'?", parent=win):
                 return
             ok, message = auth_manager.delete_user(username)
+            if ok:
+                # dọn dữ liệu liên quan: việc của người này về "chưa phân công", gỡ khỏi dự án
+                moved = task_manager.unassign_user(username)
+                self.project_manager.remove_member_everywhere(username)
+                if moved:
+                    message += f"\n{moved} công việc của tài khoản này đã chuyển về 'chưa phân công'."
+                self.on_data_changed(f"Xóa tài khoản {username}")
             (messagebox.showinfo if ok else messagebox.showerror)("Xóa tài khoản", message, parent=win)
             load()
 
         tk.Button(buttons, text="Đổi vai trò (Admin ⇄ User)", command=toggle_role,
                   bg="#EEF0FF", fg=COLORS["blue"], relief="flat", padx=12, pady=7
                   ).pack(side="left")
+        tk.Button(buttons, text="Khóa / Mở khóa", command=toggle_lock,
+                  bg="#FFF2D9", fg=COLORS["text"], relief="flat", padx=12, pady=7
+                  ).pack(side="left", padx=(8, 0))
         tk.Button(buttons, text="Xóa tài khoản", command=delete,
                   bg=COLORS["red_light"], fg=COLORS["red"], relief="flat", padx=12, pady=7
                   ).pack(side="left", padx=8)
@@ -1930,7 +2241,7 @@ class MainWindow:
         items = [
             ("total", "Tổng công việc", "✦", COLORS["blue"], "#EEF0FF"),
             ("todo", "Cần làm", "○", COLORS["yellow"], "#FFF2D9"),
-            ("doing", "Đang thực hiện", "◷", "#7186D8", "#EEF0FF"),
+            ("doing", "Đang làm", "◷", "#7186D8", "#EEF0FF"),
             ("done", "Hoàn thành", "✓", COLORS["green"], "#E0F4ED"),
             ("overdue", "Quá hạn", "!", COLORS["red"], "#FCE8ED")
         ]
@@ -1996,11 +2307,11 @@ class MainWindow:
                            title_label, count_label):
                 widget.bind(
                     "<Button-1>",
-                    lambda event, k=key: self.show_task_table(k)
+                    lambda event, k=key: self.show_filtered_tasks(k)
                 )
                 widget.configure(cursor="hand2")
 
-    def show_task_table(self, filter_key=None):
+    def show_filtered_tasks(self, filter_key=None):
         """Hiển thị danh sách công việc theo thẻ thống kê."""
 
         titles = {
@@ -2341,8 +2652,24 @@ class MainWindow:
             if task.assignee and task.assignee.strip()
         }, key=str.casefold)
 
+        labels = sorted({
+            label for task in all_tasks for label in task.labels
+        }, key=str.casefold)
+
+        # Các kiểu sắp xếp: nhãn hiển thị -> (trường, đảo chiều)
+        sort_options = {
+            "Mặc định (theo mã)": ("id", False),
+            "Hạn chót gần nhất": ("due_date", False),
+            "Ưu tiên cao trước": ("priority", False),
+            "Trạng thái": ("status", False),
+            "Tên A → Z": ("title", False),
+            "Người phụ trách": ("assignee", False),
+        }
+
         # Biến lưu giá trị bộ lọc
         search_var = tk.StringVar()
+        label_var = tk.StringVar(value="Tất cả nhãn")
+        sort_var = tk.StringVar(value="Mặc định (theo mã)")
         project_var = tk.StringVar(value="Tất cả dự án")
         assignee_var = tk.StringVar(value="Tất cả người phụ trách")
         status_var = tk.StringVar(value="Tất cả trạng thái")
@@ -2372,7 +2699,7 @@ class MainWindow:
 
         # Dòng 2: Các bộ lọc
         filter_row = tk.Frame(filter_frame, bg="#F7F7FC")
-        filter_row.pack(fill="x", padx=12, pady=(5, 12))
+        filter_row.pack(fill="x", padx=12, pady=(5, 7))
 
         def create_filter(parent, label, variable, values, width=20):
             group = tk.Frame(parent, bg="#F7F7FC")
@@ -2439,6 +2766,17 @@ class MainWindow:
             pady=7
         )
         clear_button.pack(side="right", padx=(3, 0), pady=(17, 0))
+
+        # Dòng 3: lọc theo nhãn và sắp xếp
+        extra_row = tk.Frame(filter_frame, bg="#F7F7FC")
+        extra_row.pack(fill="x", padx=12, pady=(0, 12))
+
+        label_combo = create_filter(
+            extra_row, "Nhãn", label_var, ["Tất cả nhãn"] + labels
+        )
+        sort_combo = create_filter(
+            extra_row, "Sắp xếp theo", sort_var, list(sort_options.keys())
+        )
 
         # =========================
         # BẢNG DANH SÁCH CÔNG VIỆC
@@ -2541,6 +2879,13 @@ class MainWindow:
             task = selected_task()
             if not task:
                 return
+            if not auth_manager.can_delete_task(task):
+                messagebox.showwarning(
+                    "Không có quyền",
+                    "Bạn chỉ được xóa công việc do chính mình tạo.",
+                    parent=window
+                )
+                return
             if not messagebox.askyesno(
                 "Xác nhận xóa", f"Bạn có muốn xóa công việc '{task.title}'?",
                 parent=window
@@ -2551,6 +2896,11 @@ class MainWindow:
                 refresh_all(f"Xóa công việc {task.id}")
             except (ValueError, OSError) as error:
                 messagebox.showerror("Lỗi", str(error), parent=window)
+
+        def comment_selected():
+            task = selected_task()
+            if task:
+                CommentDialog(window, task, refresh_all)
 
         delete_button = tk.Button(
             heading, text="Xóa", state="disabled", command=delete_selected,
@@ -2564,11 +2914,18 @@ class MainWindow:
             cursor="hand2", font=(FONT_BODY, 9, "bold"), padx=14, pady=6
         )
         edit_button.pack(side="right")
+        comment_button = tk.Button(
+            heading, text="Bình luận", state="disabled", command=comment_selected,
+            bg="#F0F1FB", fg=COLORS["muted"], relief="flat",
+            cursor="hand2", font=(FONT_BODY, 9, "bold"), padx=14, pady=6
+        )
+        comment_button.pack(side="right", padx=(0, 6))
 
         def on_select(_event=None):
             state = "normal" if tree.selection() else "disabled"
             edit_button.config(state=state)
             delete_button.config(state=state)
+            comment_button.config(state=state)
 
         tree.bind("<<TreeviewSelect>>", on_select)
         tree.bind("<Double-Button-1>", edit_selected)
@@ -2592,62 +2949,29 @@ class MainWindow:
             selected_status = status_var.get()
             selected_priority = priority_var.get()
 
-            # Lấy dữ liệu mới nhất
+            # Lọc / sắp xếp nghiệp vụ nằm trong TaskManager; giao diện chỉ đổi nhãn hiển thị -> mã
             tasks = self.task_manager.get_all()
-            filtered_tasks = []
+            status_key = next((k for k, v in STATUSES.items() if v == selected_status), "")
+            priority_key = next((k for k, v in PRIORITIES.items() if v == selected_priority), "")
+            matched = self.task_manager.find(
+                keyword=keyword,
+                assignee="" if selected_assignee == "Tất cả người phụ trách" else selected_assignee,
+                status=status_key,
+                priority=priority_key,
+                label="" if label_var.get() == "Tất cả nhãn" else label_var.get(),
+                project_id=(project_options.get(selected_project, "")
+                            if selected_project != "Tất cả dự án" else ""),
+            )
+            sort_field, sort_reverse = sort_options.get(sort_var.get(), ("id", False))
+            matched = self.task_manager.sort_tasks(matched, sort_field, sort_reverse)
 
-            for task in tasks:
+            filtered_tasks = []
+            for task in matched:
                 project = self.project_manager.get_by_id(task.project_id)
                 project_name = (
                     f"{task.project_id} - {project.name}"
                     if project else "(Không còn dự án)"
                 )
-
-                # Lọc theo từ khóa: mã, tên, mô tả
-                if keyword:
-                    searchable_text = " ".join([
-                        str(task.id or ""),
-                        task.title or "",
-                        task.description or ""
-                    ]).casefold()
-
-                    if keyword not in searchable_text:
-                        continue
-
-                # Lọc theo dự án
-                if selected_project != "Tất cả dự án":
-                    if project_options.get(selected_project) != task.project_id:
-                        continue
-
-                # Lọc theo người phụ trách
-                if selected_assignee != "Tất cả người phụ trách":
-                    if (task.assignee or "").strip() != selected_assignee:
-                        continue
-
-                # Lọc theo trạng thái
-                if selected_status != "Tất cả trạng thái":
-                    status_key = next(
-                        (
-                            key for key, value in STATUSES.items()
-                            if value == selected_status
-                        ),
-                        selected_status
-                    )
-                    if task.status != status_key:
-                        continue
-
-                # Lọc theo độ ưu tiên
-                if selected_priority != "Tất cả độ ưu tiên":
-                    priority_key = next(
-                        (
-                            key for key, value in PRIORITIES.items()
-                            if value == selected_priority
-                        ),
-                        selected_priority
-                    )
-                    if task.priority != priority_key:
-                        continue
-
                 filtered_tasks.append((task, project_name))
 
             # Xóa dữ liệu cũ trên bảng
@@ -2690,6 +3014,8 @@ class MainWindow:
             assignee_var.set("Tất cả người phụ trách")
             status_var.set("Tất cả trạng thái")
             priority_var.set("Tất cả độ ưu tiên")
+            label_var.set("Tất cả nhãn")
+            sort_var.set("Mặc định (theo mã)")
             apply_filters()
 
         # Gõ chữ đến đâu lọc đến đó
@@ -2700,7 +3026,9 @@ class MainWindow:
             project_combo,
             assignee_combo,
             status_combo,
-            priority_combo
+            priority_combo,
+            label_combo,
+            sort_combo
         ):
             combo.bind("<<ComboboxSelected>>", apply_filters)
 
@@ -2710,33 +3038,16 @@ class MainWindow:
 
 
     def get_visible_tasks(self):
-        """Lọc công việc theo dự án đang chọn và từ khóa tìm kiếm."""
-        tasks = self.task_manager.get_all()
-
-        if self.selected_project_id:
-            tasks = [t for t in tasks if t.project_id == self.selected_project_id]
-
-        keyword = self.search_var.get().strip().casefold()
-        if keyword:
-            tasks = [
-                task for task in tasks
-                if keyword in (task.title or "").casefold()
-                or keyword in (task.description or "").casefold()
-                or keyword in (task.assignee or "").casefold()
-                or keyword in str(task.id).casefold()
-            ]
-        return tasks
+        """Công việc theo dự án đang chọn và từ khóa tìm kiếm (logic nằm ở TaskManager.find)."""
+        return self.task_manager.find(
+            keyword=self.search_var.get(),
+            project_id=self.selected_project_id or ""
+        )
 
     def refresh(self):
         tasks = self.get_visible_tasks()
 
-        stats = {
-            "total": len(tasks),
-            "todo": sum(1 for t in tasks if t.status == "todo"),
-            "doing": sum(1 for t in tasks if t.status == "doing"),
-            "done": sum(1 for t in tasks if t.status == "done"),
-            "overdue": sum(1 for t in tasks if t.is_overdue())
-        }
+        stats = self.task_manager.statistics(tasks)
 
         for key, label in self.stat_labels.items():
             label.config(text=str(stats[key]))
@@ -2844,7 +3155,7 @@ class MainWindow:
             return
         dialog = tk.Toplevel(self.root)
         dialog.title("Sửa dự án")
-        center_window(dialog, self.root, 400, 280)
+        center_window(dialog, self.root, 400, 520)
         dialog.resizable(False, False)
         dialog.configure(bg="white")
         dialog.transient(self.root)
@@ -2862,12 +3173,29 @@ class MainWindow:
             fill="x", padx=25, pady=7, ipady=5
         )
 
+        # Thành viên dự án: Listbox chọn nhiều tài khoản
+        tk.Label(dialog, text="Thành viên dự án (giữ Ctrl để chọn nhiều)", bg="white",
+                 fg=COLORS["text"]).pack(anchor="w", padx=25, pady=(6, 0))
+        usernames = sorted((u.username for u in auth_manager.get_all_users()), key=str.casefold)
+        member_list = tk.Listbox(dialog, selectmode="multiple", exportselection=False,
+                                 height=6, font=(FONT_BODY, 10), relief="solid", bd=1)
+        member_list.pack(fill="x", padx=25, pady=7)
+        for index, username in enumerate(usernames):
+            member_list.insert("end", username)
+            if username in project.members:
+                member_list.selection_set(index)
+
         def save_changes():
             try:
                 if not self.project_manager.update_project(
                     project.id, name=name_var.get(), description=description_var.get().strip()
                 ):
                     raise ValueError("Không tìm thấy dự án cần cập nhật.")
+                chosen = {usernames[i] for i in member_list.curselection()}
+                for username in chosen - set(project.members):
+                    self.project_manager.add_member(project.id, username)
+                for username in set(project.members) - chosen:
+                    self.project_manager.remove_member(project.id, username)
                 dialog.destroy()
                 if self.selected_project_id == project.id:
                     self.project_title.config(text=name_var.get().strip())
@@ -2889,17 +3217,17 @@ class MainWindow:
         if not self.can("project.manage"):
             messagebox.showwarning("Không có quyền", "Chỉ Admin được xóa dự án.", parent=self.root)
             return
-        # Không xóa dự án khi còn công việc để tránh tạo công việc mồ côi.
+        # Dự án còn công việc: hỏi có xóa luôn không để tránh công việc mồ côi.
         related_tasks = [t for t in self.task_manager.get_all() if t.project_id == project.id]
         if related_tasks:
-            messagebox.showwarning(
-                "Chưa thể xóa dự án",
+            if not messagebox.askyesno(
+                "Dự án còn công việc",
                 f'Dự án "{project.name}" còn {len(related_tasks)} công việc.\n'
-                "Vui lòng chuyển hoặc xóa các công việc này trước.",
+                "Xóa dự án sẽ xóa luôn các công việc này.\nBạn có muốn tiếp tục?",
                 parent=self.root
-            )
-            return
-        if not messagebox.askyesno(
+            ):
+                return
+        elif not messagebox.askyesno(
             "Xác nhận xóa", f'Bạn chắc chắn muốn xóa dự án "{project.name}"?\n'
             "Thao tác này không thể hoàn tác.", parent=self.root
         ):
@@ -2907,6 +3235,8 @@ class MainWindow:
         try:
             if not self.project_manager.delete_project(project.id):
                 raise ValueError("Không tìm thấy dự án cần xóa.")
+            if related_tasks:
+                self.task_manager.delete_by_project(project.id)
             if self.selected_project_id == project.id:
                 self.selected_project_id = None
                 self.project_title.config(text="Danh sách dự án")
@@ -2999,7 +3329,7 @@ class MainWindow:
                 if exists:
                     skipped += 1
                     continue
-                self.task_manager.add_task(project_id, **item)
+                self.task_manager.add_task(project_id, created_by=self.username, **item)
                 imported += 1
             source = "API trực tuyến" if api_service.last_source == "api" else "bộ nhớ đệm (cache)"
             self.on_data_changed(f"Nhập {imported} công việc từ {source}")
@@ -3238,6 +3568,11 @@ def open_main(root, user):
 
 
 def main():
+    args = EnvInfo.parse_args(sys.argv[1:])
+    if args.info:                 # python main.py --info: in thông tin môi trường rồi thoát
+        print(EnvInfo.format_info())
+        return
+
     root = tk.Tk()
     setup_theme(root)
     show_login(root)

@@ -52,4 +52,6 @@ class EnvInfo:
                             help="Lấy N công việc từ API và nhập vào hệ thống")
         parser.add_argument("--export", choices=["csv", "json", "txt", "all"],
                             help="Xuất báo cáo công việc ra thư mục exports/")
+        parser.add_argument("--reset-data", action="store_true",
+                            help="Sao lưu rồi nạp lại dữ liệu mẫu trước khi mở ứng dụng")
         return parser.parse_args(argv)

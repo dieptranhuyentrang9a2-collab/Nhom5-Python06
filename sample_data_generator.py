@@ -49,7 +49,8 @@ class SampleDataGenerator:
                 "description": f"Công việc mẫu số {i + 1}",
                 "status": self._rng.choices(
                     ["todo", "doing", "done"], weights=[4, 3, 3])[0],
-                "assignee": self._rng.choice(assignees),
+                "assignee": (assignee := self._rng.choice(assignees)),
+                "created_by": assignee,
                 "due_date": (today + timedelta(days=offset)).strftime(config.DATE_FORMAT),
                 "priority": self._rng.choice(["low", "medium", "high"]),
                 "labels": self._rng.sample(_LABELS, self._rng.randint(0, 2)),

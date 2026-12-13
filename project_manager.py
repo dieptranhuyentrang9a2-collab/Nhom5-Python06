@@ -126,3 +126,23 @@ class ProjectManager:
         self._save()
 
         return True
+
+    def remove_member_everywhere(self, username):
+        """Gỡ một tài khoản khỏi mọi dự án (dùng khi xóa tài khoản)."""
+        changed = False
+
+        for project in self._projects:
+            if username in project.members:
+                project.remove_member(username)
+                changed = True
+
+        if changed:
+            self._save()
+
+        return changed
+
+    def reload(self):
+        """Đọc lại dữ liệu từ file (dùng sau khi khôi phục từ bản sao lưu)."""
+        self._projects = [
+            Project.from_dict(data) for data in (self._storage.load() or [])
+        ]

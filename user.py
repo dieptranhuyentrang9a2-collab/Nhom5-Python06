@@ -17,7 +17,8 @@ class User(BaseEntity):
         email,
         role="user",
         salt=None,
-        password_hash=None
+        password_hash=None,
+        locked=False
     ):
         super().__init__(id)
 
@@ -30,6 +31,7 @@ class User(BaseEntity):
         self.salt = salt if salt else secrets.token_hex(16)
 
         self.password_hash = password_hash
+        self.locked = bool(locked)    # True = tài khoản bị khóa, không đăng nhập được
 
     # Mã hóa mật khẩu bằng SHA-256 kết hợp salt
     @staticmethod
@@ -78,8 +80,10 @@ class User(BaseEntity):
             "email": self.email,
             "role": self.role,
             "salt": self.salt,
-            "password_hash": self.password_hash
+            "password_hash": self.password_hash,
+            "locked": self.locked
         }
+
     @classmethod
     def from_dict(cls, data):
         return cls(
@@ -89,5 +93,6 @@ class User(BaseEntity):
             email=data["email"],
             role=data.get("role", "user"),
             salt=data.get("salt"),
-            password_hash=data.get("password_hash")
+            password_hash=data.get("password_hash"),
+            locked=data.get("locked", False)
         )

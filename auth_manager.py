@@ -2,15 +2,7 @@ from user import User
 from validator import Validator
 
 
-# Bảng phân quyền theo vai trò. Admin có mọi quyền; user thường chỉ thao tác
-# trên công việc. Giao diện dùng has_permission() để khóa/ẩn nút không có quyền.
-PERMISSIONS = {
-    "admin": {
-        "task.add", "task.edit", "task.move", "task.delete",
-        "project.manage", "user.manage", "data.import", "data.backup",
-    },
-    "user": {"task.add", "task.edit", "task.move", "task.delete"},
-}
+from config import PERMISSIONS   # bảng phân quyền nằm trong config.py
 
 
 class AuthManager:
@@ -124,6 +116,10 @@ class AuthManager:
             self._log(username, "Đăng nhập thất bại")
             return False, "Tên đăng nhập hoặc mật khẩu không đúng."
 
+        if user.locked:
+            self._log(username, "Đăng nhập bị từ chối (tài khoản bị khóa)")
+            return False, "Tài khoản đã bị khóa. Hãy liên hệ Admin."
+
         self.current_user = user
 
         self._log(username, "Đăng nhập thành công")
@@ -234,3 +230,48 @@ class AuthManager:
         )
 
         return True, "Thay đổi quyền thành công."
+
+    # Khóa / mở khóa tài khoản (chỉ Admin)
+    def set_locked(self, username, locked):
+        if not self.is_admin():
+            return False, "Bạn không có quyền thực hiện."
+
+        user = self.get_user(username)
+
+        if user is None:
+            return False, "Không tìm thấy tài khoản."
+
+        if user.id == self.current_user.id and locked:
+            return False, "Không thể tự khóa tài khoản đang đăng nhập."
+
+        user.locked = bool(locked)
+        self._save()
+
+        self._log(
+            self.current_user.username,
+            f"{'Khóa' if locked else 'Mở khóa'} tài khoản {username}"
+        )
+
+        return True, "Đã khóa tài khoản." if locked else "Đã mở khóa tài khoản."
+
+    # Người dùng hiện tại có được xóa công việc này không:
+    # Admin xóa được mọi việc; User chỉ xóa việc do chính mình tạo.
+    def can_delete_task(self, task):
+        if self.current_user is None:
+            return False
+
+        if self.current_user.is_admin():
+            return True
+
+        return (
+            self.has_permission("task.delete")
+            and bool(getattr(task, "created_by", ""))
+            and task.created_by == self.current_user.username
+        )
+
+    # Đọc lại tài khoản từ file (dùng sau khi khôi phục dữ liệu)
+    def reload(self):
+        self._users = [User.from_dict(item) for item in (self._storage.load() or [])]
+
+        if self.current_user is not None:
+            self.current_user = self.get_user(self.current_user.username)

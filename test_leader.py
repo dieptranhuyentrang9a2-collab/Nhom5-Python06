@@ -1,3 +1,5 @@
+
+
 from task_manager import TaskManager
 from project_manager import ProjectManager
 from activity_log import ActivityLog
@@ -294,15 +296,26 @@ def test_task_class():
     assert task.comments[0]["text"] == "Đã kiểm tra"
     print("PASS: Thêm bình luận cho công việc")
 
-    task_invalid_date = Task(
-        "T002",
-        "P001",
-        "Công việc thử nghiệm",
-        due_date="ngay-khong-hop-le"
-    )
+    # Task giờ kiểm tra dữ liệu ngay khi tạo: ngày sai định dạng bị từ chối
+    for bad_date in ("ngay-khong-hop-le", "2026-02-31", "20-11-2026"):
+        try:
+            Task("T002", "P001", "Công việc thử nghiệm", due_date=bad_date)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Phải báo lỗi với ngày: {bad_date}")
+    print("PASS: Task từ chối ngày không hợp lệ")
 
-    assert task_invalid_date.is_overdue() is False
-    print("PASS: Xử lý ngày đến hạn không hợp lệ")
+    for kwargs in ({"title": ""}, {"title": "a" * 101},
+                   {"title": "x", "status": "abc"}, {"title": "x", "priority": "abc"}):
+        try:
+            Task("T003", "P001", **kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"Phải báo lỗi với: {kwargs}")
+    assert Task("T004", "P001", "a" * 100).title == "a" * 100
+    print("PASS: Task kiểm tra tiêu đề (100/101 ký tự), trạng thái, ưu tiên")
 
 
 def test_project_class():

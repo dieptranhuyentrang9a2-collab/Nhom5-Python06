@@ -43,3 +43,15 @@ SAMPLE_PASSWORD = "123456"
 # Tài khoản Admin mặc định (khớp AuthManager)
 DEFAULT_ADMIN_USERNAME = "admin"
 DEFAULT_ADMIN_PASSWORD = "admin123"
+
+# Bảng phân quyền theo vai trò. Giao diện kiểm tra bảng này để ẩn / khóa nút.
+# Admin: toàn quyền. User: tạo, sửa, chuyển cột, bình luận, xóa việc do mình tạo;
+# không quản lý tài khoản, không xóa dự án, không dùng API / sao lưu / nhật ký.
+PERMISSIONS = {
+    "admin": {
+        "task.add", "task.edit", "task.move", "task.delete", "task.comment",
+        "project.manage", "user.manage", "data.import", "data.backup",
+        "data.restore", "log.view",
+    },
+    "user": {"task.add", "task.edit", "task.move", "task.delete", "task.comment"},
+}
